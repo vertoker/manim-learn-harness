@@ -1,0 +1,28 @@
+{
+  "objects": {
+    "title": {"type":"text","text":"Derivative as a limit","at":[0,3.35],"size":42},
+    "axes": {"type":"axes","at":[-1.9,-0.25],"x_range":[-2,3,1],"y_range":[-1,5,1],"width":7.4,"height":5.2},
+    "curve": {"type":"plot","axes":"axes","expression":"x*x/2","x_range":[-2,3],"color":"blue","stroke":4},
+    "p": {"type":"dot","axes":"axes","at":[1,0.5],"color":"yellow","radius":0.11},
+    "q": {"type":"dot","axes":"axes","at":[2.5,3.125],"color":"teal","radius":0.11},
+    "q2": {"type":"dot","axes":"axes","at":[1.25,0.78125],"color":"teal","radius":0.11},
+    "secant": {"type":"line","axes":"axes","start":[0.2,-0.9],"end":[3,4],"color":"yellow","stroke":4},
+    "secant2": {"type":"line","axes":"axes","start":[-0.2,-0.85],"end":[3,2.75],"color":"yellow","stroke":4},
+    "tangent": {"type":"line","axes":"axes","start":[-0.5,-1],"end":[3,2.5],"color":"green","stroke":4},
+    "label1": {"type":"math","text":"Δy / Δx","at":[4.5,1.3],"size":57,"color":"yellow"},
+    "label2": {"type":"text","text":"Distance shrinks","at":[4.5,0.15],"size":30,"color":"teal"},
+    "label3": {"type":"math","text":"f′(x) = x","at":[4.5,-1.05],"size":50,"color":"green"},
+    "label4": {"type":"text","text":"Instantaneous slope","at":[4.5,-2.05],"size":28,"color":"green"}
+  },
+  "steps": [
+    {"chapter":"A curve and two points","duration":1.2,"actions":[{"op":"show","id":"title"},{"op":"draw","id":"axes"}]},
+    {"duration":1.4,"actions":[{"op":"draw","id":"curve"}]},
+    {"duration":0.7,"actions":[{"op":"show","id":"p"},{"op":"show","id":"q"}]},
+    {"chapter":"The secant slope","duration":1.1,"actions":[{"op":"draw","id":"secant"},{"op":"show","id":"label1"}]},
+    {"duration":0.8,"actions":[]},
+    {"chapter":"Approaching the limit","duration":2.1,"actions":[{"op":"transform","id":"q","target":"q2"},{"op":"transform","id":"secant","target":"secant2"},{"op":"show","id":"label2"}]},
+    {"duration":1.2,"actions":[]},
+    {"chapter":"The tangent","duration":1.7,"actions":[{"op":"hide","id":"q"},{"op":"transform","id":"secant","target":"tangent"},{"op":"show","id":"label3"},{"op":"show","id":"label4"}]},
+    {"duration":2,"actions":[]}
+  ]
+}
