@@ -27,6 +27,10 @@ test('registers a native teacher background tool and uses the Demo builder model
   const [tool] = contributions.tools.create({ chatId: 'test-chat', agent: 'teacher' });
   assert.equal(tool.name, 'manim_demo');
   assert.equal(tool.workerId, contributions.worker.id);
+  const [workerTool] = contributions.worker.tools({ taskId: 'test-worker', signal: controller.signal });
+  assert.equal(workerTool.name, 'render_manim_scene');
+  assert.equal(typeof workerTool.execute, 'function');
+  assert.deepEqual(workerTool.parameters.required, ['scene_json']);
   const input = { title: 'Vector', brief: 'Visualize adding two vectors on a grid.' };
   const prepared = await tool.prepare(input);
   assert.deepEqual(prepared.model, { provider: 'example', id: 'demo-model', thinkingLevel: 'low' });

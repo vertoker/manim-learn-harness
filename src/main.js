@@ -33,6 +33,21 @@ async function loadVideo(ctx, id, signal, progress) {
   return { meta, blob };
 }
 
+function nativeVideo(doc, blob, title) {
+  const url = URL.createObjectURL(blob);
+  const player = element(doc, 'video', '', 'w-full rounded-lg bg-black');
+  player.src = url;
+  player.controls = true;
+  player.preload = 'metadata';
+  player.playsInline = true;
+  player.setAttribute('aria-label', title);
+  player.style.aspectRatio = '16 / 9';
+  return {
+    player, url,
+    dispose() { player.pause(); player.removeAttribute('src'); player.load(); URL.revokeObjectURL(url); },
+  };
+}
+
 function mountPlayer(ctx, container, tool) {
   const doc = container.ownerDocument;
   const id = renderId(tool);
@@ -44,24 +59,17 @@ function mountPlayer(ctx, container, tool) {
   status.setAttribute('role', 'status');
   card.append(heading, status);
   container.append(card);
-  let url;
+  let video;
   let player;
   const cleanup = () => {
-    if (player) { player.pause(); player.removeAttribute('src'); player.load(); }
-    if (url) URL.revokeObjectURL(url);
+    video?.dispose();
     container.replaceChildren();
   };
   loadVideo(ctx, id, tool.signal, (done, total) => { status.textContent = `Loading animation… ${Math.round(done / total * 100)}%`; })
     .then(({ meta, blob }) => {
       if (tool.signal.aborted) return;
-      url = URL.createObjectURL(blob);
-      player = element(doc, 'video', '', 'w-full rounded-lg bg-black');
-      player.src = url;
-      player.controls = true;
-      player.preload = 'metadata';
-      player.playsInline = true;
-      player.setAttribute('aria-label', title);
-      player.style.aspectRatio = '16 / 9';
+      video = nativeVideo(doc, blob, title);
+      player = video.player;
       player.addEventListener('error', () => { status.textContent = 'The video could not be played. Try downloading the MP4.'; });
       const chapters = Array.isArray(meta.chapters) ? meta.chapters : [];
       const controls = element(doc, 'div', '', 'flex flex-wrap items-center gap-2');
@@ -98,7 +106,7 @@ function mountPlayer(ctx, container, tool) {
           button(doc, 'Play chapter', () => seek(Number(select.value), true)));
       }
       const download = element(doc, 'a', 'Download MP4', 'rounded-md border px-3 py-1.5 text-xs hover:bg-muted');
-      download.href = url;
+      download.href = video.url;
       download.download = `${title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 100)}.mp4`;
       controls.append(download);
       status.textContent = `Manim · ${Math.round(meta.duration)} s · 720p`;
@@ -132,57 +140,81 @@ export function activate(ctx) {
   ctx.registerSettings((container, signal) => {
     const doc = container.ownerDocument;
     const content = element(doc, 'div', '', 'space-y-3 text-sm');
-    content.append(element(doc, 'p', 'Manim Demos adds a background animation tool to the teacher. Ask for an animated explanation or chaptered visual presentation in any teaching session. It uses the configured Demo builder model.'));
-    const status = element(doc, 'p', 'Checking local renderer…', 'text-muted-foreground');
+    const status = element(doc, 'p', 'Finding Python…', 'text-xs text-muted-foreground');
     status.setAttribute('role', 'status');
-    const install = element(doc, 'p', 'Install Manim Community in a Python 3.12 virtual environment (pip install manim==0.22.1), then enter that environment’s Python executable.', 'text-xs text-muted-foreground');
-    const label = element(doc, 'label', 'Python executable', 'block text-xs font-medium');
-    const executable = element(doc, 'input', '', 'w-full rounded-md border bg-background p-2 text-sm');
+    const label = element(doc, 'label', 'Python executable', 'block space-y-1 text-xs font-medium');
+    const row = element(doc, 'div', '', 'flex items-center gap-2');
+    const executable = element(doc, 'input', '', 'min-w-0 flex-1 rounded-md border bg-background p-2 text-sm');
     executable.type = 'text';
-    executable.placeholder = 'C:\\path\\to\\.venv\\Scripts\\python.exe';
-    executable.disabled = true;
-    label.append(executable);
+    executable.id = 'manim-python-executable';
+    label.htmlFor = executable.id;
+    executable.placeholder = 'Path to Python executable';
+    executable.setAttribute('aria-label', 'Python executable');
+    executable.spellcheck = false;
+    let selectedPath = '';
+    let ready = false;
+    let busy = true;
+    let video;
+    function updateControls() {
+      executable.disabled = busy;
+      save.disabled = busy || !executable.value.trim();
+      previewButton.disabled = busy || !ready || executable.value.trim() !== selectedPath;
+    }
+    function showRuntime(result) {
+      selectedPath = result.python;
+      executable.value = selectedPath;
+      ready = Boolean(result.version);
+      status.textContent = ready ? `Manim ${result.version} ready.` : result.error;
+    }
+    function clearVideo() {
+      video?.dispose();
+      video = null;
+      preview.replaceChildren();
+    }
     const save = button(doc, 'Check and save', async () => {
-      save.disabled = true;
-      status.textContent = 'Checking Manim…';
+      busy = true;
+      updateControls();
+      status.textContent = 'Checking Python…';
       try {
         const result = await ctx.call('configure_python', { python: executable.value });
         if (signal.aborted) return;
-        status.textContent = `Manim ${result.version} ready.`;
-        previewButton.disabled = false;
+        showRuntime(result);
       } catch (error) {
         if (!signal.aborted) status.textContent = error.message;
-      } finally { save.disabled = false; }
+      } finally { busy = false; if (!signal.aborted) updateControls(); }
     });
-    save.disabled = true;
-    content.append(install, label, save, status);
+    row.append(executable, save);
+    content.append(label, row, status);
     const preview = element(doc, 'div');
-    let disposePreview;
-    const previewButton = button(doc, 'Render sample animation', async () => {
-      previewButton.disabled = true;
-      status.textContent = 'Rendering sample animation…';
-      disposePreview?.();
+    const previewButton = button(doc, 'Render example animation', async () => {
+      busy = true;
+      updateControls();
+      status.textContent = 'Rendering example…';
+      clearVideo();
       try {
         const result = await ctx.call('preview');
         if (signal.aborted) return;
-        disposePreview = mountPlayer(ctx, preview, { input: { title: 'Derivative as a limit' }, output: result, signal });
-        status.textContent = 'Sample rendered successfully.';
+        const { blob } = await loadVideo(ctx, result.renderId, signal, (done, total) => {
+          status.textContent = `Loading video… ${Math.round(done / total * 100)}%`;
+        });
+        if (signal.aborted) return;
+        video = nativeVideo(doc, blob, 'Manim example animation');
+        video.player.addEventListener('error', () => { if (!signal.aborted) status.textContent = 'Example video could not be played.'; });
+        preview.append(video.player);
+        status.textContent = 'Example rendered successfully.';
       } catch (error) {
-        if (!signal.aborted) status.textContent = `Sample failed: ${error.message}`;
-      } finally { previewButton.disabled = false; }
+        if (!signal.aborted) status.textContent = `Example failed: ${error.message}`;
+      } finally { busy = false; if (!signal.aborted) updateControls(); }
     });
-    previewButton.disabled = true;
     content.append(previewButton, preview);
     container.append(content);
-    ctx.call('status').then(data => {
+    executable.addEventListener('input', updateControls);
+    updateControls();
+    ctx.call('status').then(result => {
       if (signal.aborted) return;
-      executable.value = data.python;
-      executable.disabled = false;
-      save.disabled = false;
-      status.textContent = data.version ? `Manim ${data.version} ready.` : data.error;
-      previewButton.disabled = !data.version;
-      content.append(element(doc, 'p', `Animation files: ${data.renders}`, 'break-all text-xs text-muted-foreground'));
-    }).catch(error => { if (!signal.aborted) status.textContent = error.message; });
-    return () => { disposePreview?.(); container.replaceChildren(); };
+      showRuntime(result);
+    }).catch(error => { if (!signal.aborted) status.textContent = error.message; })
+      .finally(() => { busy = false; if (!signal.aborted) updateControls(); });
+    return () => { clearVideo(); container.replaceChildren(); };
   });
 }

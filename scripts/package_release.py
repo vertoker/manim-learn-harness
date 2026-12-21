@@ -6,7 +6,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-EXPECTED = {"manifest.json", "main.js", "backend.cjs", "renderer.py", "scene-guide.md", "preview.json", "runtime.json"}
+EXPECTED = {"manifest.json", "main.js", "backend.cjs", "python-runtime.cjs", "renderer.py", "scene-guide.md", "preview.json", "runtime.json"}
 
 
 def package():

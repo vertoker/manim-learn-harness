@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
+const { selectPython, probePython, normalizePython } = require('./python-runtime.cjs');
 
 const TOOL = 'manim_demo';
 const MAX_VIDEO_BYTES = 32 * 1024 * 1024;
@@ -10,30 +11,6 @@ const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 const textResult = (text, details, isError = false) => ({
   content: [{ type: 'text', text }], details, isError,
 });
-
-function checkPython(python, signal) {
-  return new Promise((resolve, reject) => {
-    signal.throwIfAborted();
-    const child = spawn(python, ['-c', 'import manim; print(manim.__version__)'], {
-      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let output = '';
-    child.stdout.on('data', data => { output = (output + data.toString('utf8')).slice(-200); });
-    child.stderr.resume();
-    const abort = () => child.kill();
-    const timer = setTimeout(abort, 10000);
-    signal.addEventListener('abort', abort, { once: true });
-    if (signal.aborted) abort();
-    const clean = () => { clearTimeout(timer); signal.removeEventListener('abort', abort); };
-    child.once('error', () => { clean(); reject(new Error('Python could not be started. Configure a Python executable with Manim installed.')); });
-    child.once('close', code => {
-      clean();
-      if (code !== 0 || !output.trim()) reject(new Error('Manim is unavailable in this Python environment. Install Manim and select its Python executable.'));
-      else if (signal.aborted) reject(new Error('Manim check cancelled'));
-      else resolve(output.trim());
-    });
-  });
-}
 
 function runRenderer(python, script, directory, signal) {
   return new Promise((resolve, reject) => {
@@ -86,6 +63,7 @@ function createRenderer(config, script) {
   return {
     async render(sceneJson, taskId, signal) {
       signal.throwIfAborted();
+      const python = config.python;
       if (typeof sceneJson !== 'string' || sceneJson.length > 30000) throw new Error('Scene JSON must be at most 30,000 characters');
       const scene = JSON.parse(sceneJson);
       const id = randomUUID();
@@ -94,7 +72,7 @@ function createRenderer(config, script) {
       await fs.mkdir(directory);
       try {
         await fs.writeFile(path.join(directory, 'scene.json'), JSON.stringify(scene, null, 2));
-        await runRenderer(config.python, script, directory, signal);
+        await runRenderer(python, script, directory, signal);
         signal.throwIfAborted();
         const info = JSON.parse(await fs.readFile(path.join(directory, 'render-info.json'), 'utf8'));
         const stat = await fs.stat(path.join(directory, 'animation.mp4'));
@@ -133,9 +111,32 @@ exports.activate = async ctx => {
     throw error;
   });
   const config = {
-    python: settings.python || local.python || (process.platform === 'win32' ? 'python' : 'python3'),
+    python: settings.python || local.python || '',
     renders: local.renders || path.join(ctx.dataDirectory, 'renders'),
   };
+  let detection;
+  let configuration;
+  function status(result) {
+    return {
+      python: result?.python ?? '', pythonVersion: result?.pythonVersion ?? null, version: result?.version ?? null,
+      error: result?.version ? null : result ? 'Python found, but Manim is unavailable. Install manim in this environment.' : 'Python was not found. Enter the path to your Python executable.',
+    };
+  }
+  function resolveRuntime() {
+    if (configuration) return configuration;
+    if (!detection) {
+      detection = selectPython([config.python, local.python], ctx.signal).then(result => {
+        ctx.signal.throwIfAborted();
+        config.python = result?.python ?? '';
+        return status(result);
+      }).finally(() => { detection = null; });
+    }
+    return detection;
+  }
+  async function requireRuntime() {
+    const result = await resolveRuntime();
+    if (!result.version) throw new Error(`${result.error} Open Manim Demos settings to configure Python.`);
+  }
   const guide = await fs.readFile(path.join(ctx.directory, 'scene-guide.md'), 'utf8');
   const renderer = createRenderer(config, path.join(ctx.directory, 'renderer.py'));
   ctx.workers.register({
@@ -152,6 +153,7 @@ exports.activate = async ctx => {
       async execute(_callId, input, signal) {
         const combined = AbortSignal.any([ctx.signal, worker.signal, ...(signal ? [signal] : [])]);
         try {
+          await requireRuntime();
           const meta = await renderer.render(input.scene_json, worker.taskId, combined);
           return textResult(`PASSED: verified ${meta.duration.toFixed(1)} second Manim video. Submit renderId ${meta.renderId} with teaching notes.`, { renderId: meta.renderId, duration: meta.duration });
         } catch (error) {
@@ -183,7 +185,7 @@ exports.activate = async ctx => {
         const catalog = await ctx.inference.catalog();
         const pin = catalog.rolePins.demoBuilder;
         if (!pin) throw new Error('Set the Demo builder model in LearnHarness model settings to render Manim Demos.');
-        await checkPython(config.python, ctx.signal);
+        await requireRuntime();
         return {
           input, prompt: `Title: ${input.title}\nStandalone visual brief:\n${input.brief}\nBuild and verify a Manim scene, then submit the verified ID and teaching notes.`,
           model: { ...pin.model, ...(pin.thinkingLevel ? { thinkingLevel: pin.thinkingLevel } : {}) },
@@ -203,37 +205,32 @@ exports.activate = async ctx => {
     return { ...publicMeta, chunks: Math.ceil(meta.bytes / CHUNK_BYTES) };
   });
   ctx.handle('media_chunk', input => renderer.chunk(input ?? {}));
-  ctx.handle('status', async () => {
-    let version = null;
-    let error = null;
-    try { version = await checkPython(config.python, ctx.signal); }
-    catch (failure) { error = failure.message; }
-    return { python: config.python, renders: config.renders, version, error };
-  });
-  ctx.handle('configure_python', async input => {
-    const python = typeof input?.python === 'string' ? input.python.trim() : '';
-    if (python.length > 1024 || !(python === 'python' || python === 'python3' || path.isAbsolute(python))) {
-      throw new Error('Enter an absolute Python executable path (or python/python3 from PATH).');
-    }
-    if (path.isAbsolute(python) && !/^python(?:[0-9.]+)?(?:\.exe)?$/i.test(path.basename(python))) {
-      throw new Error('Select a Python executable.');
-    }
-    const version = await checkPython(python, ctx.signal);
-    ctx.signal.throwIfAborted();
-    await fs.mkdir(ctx.dataDirectory, { recursive: true });
-    const pending = `${settingsFile}.${randomUUID()}.tmp`;
-    try {
-      await fs.writeFile(pending, JSON.stringify({ python }, null, 2));
+  ctx.handle('status', resolveRuntime);
+  ctx.handle('configure_python', input => {
+    if (configuration) throw new Error('A Python check is already running.');
+    const python = normalizePython(input?.python);
+    configuration = (async () => {
+      if (detection) await detection;
+      const result = await probePython(python, ctx.signal);
+      if (!result) throw new Error('Python could not be started. Check the executable path.');
       ctx.signal.throwIfAborted();
-      await fs.rename(pending, settingsFile);
-    } finally { await fs.rm(pending, { force: true }); }
-    config.python = python;
-    return { version };
+      await fs.mkdir(ctx.dataDirectory, { recursive: true });
+      const pending = `${settingsFile}.${randomUUID()}.tmp`;
+      try {
+        await fs.writeFile(pending, JSON.stringify({ python: result.python }, null, 2));
+        ctx.signal.throwIfAborted();
+        await fs.rename(pending, settingsFile);
+      } finally { await fs.rm(pending, { force: true }); }
+      config.python = result.python;
+      return status(result);
+    })().finally(() => { configuration = null; });
+    return configuration;
   });
   ctx.handle('preview', async () => {
+    await requireRuntime();
     const sample = await fs.readFile(path.join(ctx.directory, 'preview.json'), 'utf8');
     const meta = await renderer.render(sample, 'settings-preview', ctx.signal);
-    return { renderId: meta.renderId, notes: 'The secant approaches the tangent as the two points converge.' };
+    return { renderId: meta.renderId };
   });
 };
 
